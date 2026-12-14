@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>救護站涵蓋最佳化 Ambulance Coverage Optimization</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;background:#140f14;color:#f5ecf2}
+header{padding:22px 18px 8px;max-width:1100px;margin:auto}h1{margin:0;font-size:clamp(24px,5vw,40px)}h1 span{color:#fb7185}
+.sub{color:#cbb3c4;line-height:1.6}.badge{display:inline-block;background:#4c0519;color:#fecdd3;border:1px solid #fb7185;padding:3px 10px;border-radius:999px;font-size:13px;margin:6px 0}
+main{max-width:1100px;margin:auto;padding:12px 18px 30px;display:grid;grid-template-columns:1fr;gap:16px}
+@media(min-width:860px){main{grid-template-columns:360px 1fr}}
+.card{background:#221722;border:1px solid #472b42;border-radius:16px;padding:16px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+label{display:block;margin:14px 0 4px;color:#e6cfe0;font-size:14px}input[type=range]{width:100%;accent-color:#fb7185}
+.val{color:#fb7185;font-weight:700}button{background:#be123c;color:#fff;border:0;border-radius:10px;padding:11px 14px;font-weight:700;cursor:pointer;width:100%;margin-top:12px}
+button.alt{background:#3d2438}select{width:100%;padding:10px;border-radius:10px;background:#160d16;color:#f5ecf2;border:1px solid #472b42}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}.stat{background:#180f18;border:1px solid #472b42;border-radius:12px;padding:12px}
+.stat b{font-size:22px;color:#fda4af;display:block}.stat small{color:#bfa3b8}
+canvas{width:100%;height:auto;background:#120a12;border-radius:12px;border:1px solid #472b42}
+.note{color:#bfa3b8;font-size:13px;line-height:1.7}.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{background:#3d1225;border:1px solid #fb7185;color:#fecdd3;border-radius:999px;padding:3px 10px;font-size:13px}
+footer{max-width:1100px;margin:auto;padding:0 18px 28px;color:#a98ba0;font-size:13px;line-height:1.7}
+</style></head><body>
+<header><h1>🚑 救護站涵蓋最佳化 <span>Ambulance Coverage</span></h1>
+<div class="badge">⚠️ 示意資料，非官方部署 — Schematic data, not an official deployment plan</div>
+<p class="sub">在示意台灣路網節點上，用最大涵蓋（Maximal Covering）與 p-中位數（p-Median）模型選址：給定救護站數量 p，貪婪建構＋交換（swap）局部搜尋組合最佳化，比較涵蓋率與反應時間分布。</p></header>
+<main>
+<section class="card"><h2>控制</h2>
+<label>模型</label><select id="model"><option value="cover">最大涵蓋 Maximal Covering</option><option value="pmedian">p-中位數 p-Median</option></select>
+<label>救護站數量 p <span class="val" id="v-p"></span> 站</label><input id="p" type="range" min="1" max="14" step="1" value="6">
+<label>涵蓋門檻 <span class="val" id="v-radius"></span> 分鐘</label><input id="radius" type="range" min="5" max="40" step="1" value="15">
+<label>平均車速 <span class="val" id="v-speed"></span> km/h</label><input id="speed" type="range" min="25" max="80" step="5" value="50">
+<label>道路繞行係數 <span class="val" id="v-detour"></span>×</label><input id="detour" type="range" min="1" max="1.8" step="0.1" value="1.3">
+<button id="btnOpt">🎯 貪婪＋交換局部搜尋最佳化</button>
+<button id="btnGreedy" class="alt">只跑貪婪建構（比較用）</button>
+<p class="note">節點為示意城鎮（座標約略、需求權重示意）。反應時間 = 直線距離 × 繞行係數 ÷ 車速。最大涵蓋最大化門檻內需求；p-中位數最小化需求加權平均反應時間。交換搜尋反覆嘗試「移出一站、換入一站」，直到無改善為止。</p>
+</section>
+<section style="display:grid;gap:16px">
+<div class="card"><h2>示意台灣節點圖（紅十字＝選中救護站，圈＝涵蓋範圍）</h2><canvas id="map" width="620" height="640"></canvas></div>
+<div class="grid" id="stats"></div>
+<div class="card"><h2>選中站點</h2><div class="chips" id="chips"></div><p class="note" id="detail"></p></div>
+<div class="card"><h2>站數 vs 涵蓋率／平均反應時間（貪婪序列）</h2><canvas id="chart" width="720" height="260"></canvas>
+<p class="note">邊際效益遞減：前幾站大幅提升涵蓋，之後趨緩——這正是選址預算取捨的核心。</p></div>
+</section></main>
+<footer>免責聲明 Disclaimer：本頁為教育／示意用途，節點座標、需求權重、車速與繞行係數皆為示意資料，非官方部署、非任何消防或衛生機關之救護站規劃，不構成緊急醫療或選址建議。緊急狀況請撥打 119。</footer>
+<script>
+"use strict";
+// Schematic nodes: x,y in km-like units (Taiwan ~ 180 wide x 390 tall), demand weight (示意)
+var NODES=[
+ {name:"基隆（示意）",x:150,y:18,w:6},{name:"台北（示意）",x:138,y:34,w:40},{name:"桃園（示意）",x:118,y:52,w:28},
+ {name:"新竹（示意）",x:104,y:78,w:14},{name:"苗栗（示意）",x:96,y:108,w:8},{name:"台中（示意）",x:88,y:140,w:34},
+ {name:"彰化（示意）",x:74,y:162,w:16},{name:"南投（示意）",x:104,y:168,w:7},{name:"雲林（示意）",x:66,y:190,w:9},
+ {name:"嘉義（示意）",x:70,y:216,w:10},{name:"台南（示意）",x:62,y:250,w:24},{name:"高雄（示意）",x:70,y:286,w:36},
+ {name:"屏東（示意）",x:84,y:318,w:11},{name:"恆春（示意）",x:92,y:366,w:3},{name:"宜蘭（示意）",x:162,y:56,w:7},
+ {name:"花蓮（示意）",x:158,y:140,w:6},{name:"台東（示意）",x:140,y:250,w:5},{name:"埔里（示意）",x:110,y:150,w:4},
+ {name:"阿里山（示意）",x:94,y:226,w:2},{name:"澎湖（示意）",x:18,y:216,w:3},{name:"金門（示意）",x:8,y:150,w:2},
+ {name:"馬祖（示意）",x:40,y:16,w:1},{name:"綠島（示意）",x:168,y:268,w:1},{name:"蘭嶼（示意）",x:176,y:330,w:1}
+];
+var DEFAULTS={speed:50,detour:1.3,radius:15};
+function dist(a,b){var dx=a.x-b.x,dy=a.y-b.y;return Math.sqrt(dx*dx+dy*dy);}
+function responseTime(node,station,opts){
+  opts=opts||DEFAULTS;
+  return dist(node,station)*(opts.detour||1.3)/(opts.speed||50)*60; // minutes
+}
+function nearestTimes(stations,nodes,opts){
+  nodes=nodes||NODES;
+  return nodes.map(function(n){
+    if(!stations.length)return Infinity;
+    var best=Infinity;
+    stations.forEach(function(s){var t=responseTime(n,nodes[s],opts);if(t<best)best=t;});
+    return best;
+  });
+}
+function totalDemand(nodes){return (nodes||NODES).reduce(function(s,n){return s+n.w;},0);}
+function coverage(stations,radius,nodes,opts){
+  nodes=nodes||NODES;radius=(radius==null?15:radius);
+  var times=nearestTimes(stations,nodes,opts),covered=0;
+  times.forEach(function(t,i){if(t<=radius)covered+=nodes[i].w;});
+  return {covered:covered,total:totalDemand(nodes),fraction:covered/totalDemand(nodes),times:times};
+}
+function pMedianCost(stations,nodes,opts){
+  nodes=nodes||NODES;
+  if(!stations.length)return Infinity;
+  var times=nearestTimes(stations,nodes,opts),sum=0;
+  times.forEach(function(t,i){sum+=t*nodes[i].w;});
+  return sum/totalDemand(nodes); // demand-weighted mean minutes
+}
+// Demand-weighted percentile of response times
+function weightedPercentile(times,weights,q){
+  var pairs=times.map(function(t,i){return [t,weights[i]];}).sort(function(a,b){return a[0]-b[0];});
+  var total=weights.reduce(function(s,w){return s+w;},0),acc=0;
+  for(var i=0;i<pairs.length;i++){acc+=pairs[i][1];if(acc/total>=q)return pairs[i][0];}
+  return pairs.length?pairs[pairs.length-1][0]:Infinity;
+}
+function responseDistribution(stations,nodes,opts){
+  nodes=nodes||NODES;
+  var times=nearestTimes(stations,nodes,opts);
+  var weights=nodes.map(function(n){return n.w;});
+  function fracWithin(m){var c=0;times.forEach(function(t,i){if(t<=m)c+=weights[i];});return c/totalDemand(nodes);}
+  return {mean:pMedianCost(stations,nodes,opts),
+    p50:weightedPercentile(times,weights,0.5),p90:weightedPercentile(times,weights,0.9),
+    max:Math.max.apply(null,times),within8:fracWithin(8),within15:fracWithin(15),within30:fracWithin(30),times:times};
+}
+function objective(stations,model,radius,nodes,opts){
+  // lower is better for both
+  return model==="pmedian"?pMedianCost(stations,nodes,opts):-coverage(stations,radius,nodes,opts).fraction;
+}
+function greedy(p,model,radius,nodes,opts){
+  nodes=nodes||NODES;
+  var chosen=[],sequence=[];
+  for(var k=0;k<p;k++){
+    var bestIdx=-1,bestVal=Infinity;
+    for(var i=0;i<nodes.length;i++){
+      if(chosen.indexOf(i)>=0)continue;
+      var v=objective(chosen.concat([i]),model,radius,nodes,opts);
+      if(v<bestVal-1e-12){bestVal=v;bestIdx=i;}
+    }
+    if(bestIdx<0)break;
+    chosen.push(bestIdx);
+    sequence.push({stations:chosen.slice(),
+      coverage:coverage(chosen,radius,nodes,opts).fraction,
+      mean:pMedianCost(chosen,nodes,opts)});
+  }
+  return {stations:chosen.slice(),sequence:sequence};
+}
+// Swap local search: repeatedly best 1-for-1 exchange until no improvement
+function swapImprove(stations,model,radius,nodes,opts){
+  nodes=nodes||NODES;
+  var current=stations.slice(),curVal=objective(current,model,radius,nodes,opts),swaps=0;
+  var improved=true,guard=0;
+  while(improved&&guard++<60){
+    improved=false;
+    var bestSet=null,bestVal=curVal;
+    for(var out=0;out<current.length;out++){
+      for(var inn=0;inn<nodes.length;inn++){
+        if(current.indexOf(inn)>=0)continue;
+        var trial=current.slice();trial[out]=inn;
+        var v=objective(trial,model,radius,nodes,opts);
+        if(v<bestVal-1e-12){bestVal=v;bestSet=trial;}
+      }
+    }
+    if(bestSet){current=bestSet;curVal=bestVal;swaps++;improved=true;}
+  }
+  return {stations:current.slice().sort(function(a,b){return a-b;}),objective:curVal,swaps:swaps};
+}
+function optimize(p,model,radius,nodes,opts){
+  var g=greedy(p,model,radius,nodes,opts);
+  var s=swapImprove(g.stations,model,radius,nodes,opts);
+  return {stations:s.stations,greedyStations:g.stations,sequence:g.sequence,swaps:s.swaps,
+    coverage:coverage(s.stations,radius,nodes,opts),distribution:responseDistribution(s.stations,nodes,opts)};
+}
+// ---------- UI ----------
+var state={stations:[1,5,11,2,10,15],model:"cover"};
+function $(id){return document.getElementById(id);}
+function opts(){return {speed:+$("speed").value,detour:+$("detour").value};}
+function render(){
+  var p=+$("p").value,radius=+$("radius").value,o=opts();
+  $("v-p").textContent=p;$("v-radius").textContent=radius;
+  $("v-speed").textContent=o.speed;$("v-detour").textContent=o.detour.toFixed(1);
+  var cov=coverage(state.stations,radius,NODES,o);
+  var d=responseDistribution(state.stations,NODES,o);
+  function stat(b,s){return '<div class="stat"><b>'+b+'</b><small>'+s+'</small></div>';}
+  $("stats").innerHTML=
+    stat(Math.round(cov.fraction*100)+"%","門檻 "+radius+" 分內涵蓋需求")+
+    stat(d.mean.toFixed(1)+" 分","加權平均反應時間")+
+    stat(d.p50.toFixed(1)+" / "+d.p90.toFixed(1)+" 分","P50 / P90 反應時間")+
+    stat(Math.round(d.within8*100)+"%","8 分鐘內到達")+
+    stat(state.stations.length+" 站","目前選中站數");
+  $("chips").innerHTML=state.stations.map(function(i){return '<span class="chip">✚ '+NODES[i].name+"</span>";}).join("");
+  var worst=NODES.map(function(n,i){return [n.name,d.times[i]];}).sort(function(a,b){return b[1]-a[1];}).slice(0,3);
+  $("detail").textContent="反應最慢節點："+worst.map(function(w){return w[0]+" "+w[1].toFixed(0)+" 分";}).join("、")+
+    "。離島與山區節點因距離遠，常是涵蓋率的瓶頸——增加站數或放寬門檻可觀察取捨。";
+  drawMap(radius,o);drawChart(radius,o);
+  state.last={coverage:cov,distribution:d};
+}
+function drawMap(radius,o){
+  var cv=$("map");if(!cv)return;var ctx=null;try{ctx=cv.getContext("2d");}catch(e){}
+  if(!ctx)return;
+  ctx.clearRect(0,0,620,640);
+  var sx=function(x){return 40+x*2.9;},sy=function(y){return 20+y*1.62;};
+  // schematic island outline
+  ctx.strokeStyle="#5b3a52";ctx.lineWidth=2;ctx.beginPath();
+  var outline=[[150,8],[172,48],[168,140],[150,250],[112,378],[86,382],[66,300],[52,230],[70,150],[96,66],[124,26]];
+  outline.forEach(function(pt,i){i?ctx.lineTo(sx(pt[0]),sy(pt[1])):ctx.moveTo(sx(pt[0]),sy(pt[1]));});
+  ctx.closePath();ctx.fillStyle="#1d1220";ctx.fill();ctx.stroke();
+  // coverage circles: radius km = radiusMin/60*speed/detour
+  var rKm=radius/60*o.speed/o.detour;
+  state.stations.forEach(function(i){
+    ctx.fillStyle="rgba(251,113,133,0.13)";ctx.beginPath();
+    ctx.arc(sx(NODES[i].x),sy(NODES[i].y),rKm*2.9,0,7);ctx.fill();
+  });
+  NODES.forEach(function(n,i){
+    var isSt=state.stations.indexOf(i)>=0;
+    ctx.fillStyle=isSt?"#fb7185":"#8a6d84";
+    ctx.beginPath();ctx.arc(sx(n.x),sy(n.y),isSt?7:3+Math.sqrt(n.w),0,7);ctx.fill();
+    if(isSt){ctx.strokeStyle="#fff";ctx.lineWidth=2;
+      ctx.beginPath();ctx.moveTo(sx(n.x)-4,sy(n.y));ctx.lineTo(sx(n.x)+4,sy(n.y));
+      ctx.moveTo(sx(n.x),sy(n.y)-4);ctx.lineTo(sx(n.x),sy(n.y)+4);ctx.stroke();}
+    ctx.fillStyle="#d8bfd2";ctx.font="11px sans-serif";
+    ctx.fillText(n.name.replace("（示意）",""),sx(n.x)+9,sy(n.y)+3);
+  });
+}
+function drawChart(radius,o){
+  var cv=$("chart");if(!cv)return;var ctx=null;try{ctx=cv.getContext("2d");}catch(e){}
+  if(!ctx)return;
+  ctx.clearRect(0,0,720,260);
+  var seq=greedy(14,"cover",radius,NODES,o).sequence;
+  ctx.strokeStyle="#472b42";ctx.beginPath();ctx.moveTo(55,15);ctx.lineTo(55,225);ctx.lineTo(700,225);ctx.stroke();
+  ctx.strokeStyle="#fb7185";ctx.lineWidth=3;ctx.beginPath();
+  seq.forEach(function(s,i){var x=55+i/(seq.length-1)*630,y=225-s.coverage*200;i?ctx.lineTo(x,y):ctx.moveTo(x,y);});ctx.stroke();
+  ctx.fillStyle="#f5ecf2";ctx.font="13px sans-serif";
+  ctx.fillText("涵蓋率（貪婪序列，1→14 站）",60,28);ctx.fillText("1 站",50,245);ctx.fillText("14 站",655,245);
+  seq.forEach(function(s,i){var x=55+i/(seq.length-1)*630,y=225-s.coverage*200;
+    ctx.fillStyle="#fda4af";ctx.beginPath();ctx.arc(x,y,3.5,0,7);ctx.fill();});
+}
+["p","radius","speed","detour"].forEach(function(id){$(id).addEventListener("input",render);});
+$("model").addEventListener("change",function(){state.model=$("model").value;});
+$("btnGreedy").addEventListener("click",function(){
+  state.stations=greedy(+$("p").value,$("model").value,+$("radius").value,NODES,opts()).stations;render();
+});
+$("btnOpt").addEventListener("click",function(){
+  var r=optimize(+$("p").value,$("model").value,+$("radius").value,NODES,opts());
+  state.stations=r.stations;state.swaps=r.swaps;render();
+});
+render();
+window.__app={NODES:NODES,dist:dist,responseTime:responseTime,nearestTimes:nearestTimes,
+  coverage:coverage,pMedianCost:pMedianCost,weightedPercentile:weightedPercentile,
+  responseDistribution:responseDistribution,greedy:greedy,swapImprove:swapImprove,
+  optimize:optimize,objective:objective,state:state,render:render};
+</script></body></html>
